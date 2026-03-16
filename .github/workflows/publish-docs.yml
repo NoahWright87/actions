@@ -1,0 +1,113 @@
+name: Publish docs to GitHub Pages
+
+on:
+  workflow_call:
+    inputs:
+      page_title:
+        description: Title shown on the landing page (defaults to repo name)
+        type: string
+        required: false
+        default: ""
+      folders:
+        description: Comma-separated list of folders to publish (e.g. "docs,specs")
+        type: string
+        required: false
+        default: "docs,specs"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Regenerate roadmap (if applicable)
+        run: |
+          if [[ -f scripts/generate-roadmap.sh ]]; then
+            bash scripts/generate-roadmap.sh
+          fi
+
+      - name: Assemble site
+        env:
+          PAGE_TITLE: ${{ inputs.page_title }}
+          FOLDERS: ${{ inputs.folders }}
+        run: |
+          mkdir -p _site
+
+          # Resolve page title: use input if provided, else repo name
+          TITLE="${PAGE_TITLE:-${GITHUB_REPOSITORY##*/}}"
+
+          # Build folder list and navigation links
+          IFS=',' read -ra FOLDER_LIST <<< "$FOLDERS"
+          NAV_LINKS=""
+          for folder in "${FOLDER_LIST[@]}"; do
+            folder=$(echo "$folder" | xargs)  # trim whitespace
+            # Use folder name as display label, capitalised
+            LABEL=$(echo "$folder" | awk '{print toupper(substr($0,1,1)) substr($0,2)}')
+            NAV_LINKS="${NAV_LINKS}        <a href=\"/${folder}\" class=\"Box-row d-flex flex-items-center gap-2 no-underline color-fg-default\">\n"
+            NAV_LINKS="${NAV_LINKS}          <span class=\"color-fg-muted\">\xf0\x9f\x93\x84</span>\n"
+            NAV_LINKS="${NAV_LINKS}          <span class=\"f4\">${LABEL}</span>\n"
+            NAV_LINKS="${NAV_LINKS}        </a>\n"
+          done
+
+          # Generate index.html with GitHub Primer CSS
+          cat > _site/index.html << HTMLEOF
+          <!DOCTYPE html>
+          <html lang="en">
+          <head>
+            <meta charset="UTF-8" />
+            <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+            <title>${TITLE}</title>
+            <link rel="stylesheet" href="https://unpkg.com/@primer/css@^21/dist/primer.css" />
+          </head>
+          <body class="color-bg-default">
+            <div class="container-md p-4 p-md-6">
+              <h1 class="f1 pb-2 mb-4 border-bottom color-border-default">${TITLE}</h1>
+              <div class="Box">
+          HTMLEOF
+
+          # Append nav links (printf respects \n and \x escapes)
+          printf "$NAV_LINKS" >> _site/index.html
+
+          cat >> _site/index.html << HTMLEOF
+              </div>
+            </div>
+          </body>
+          </html>
+          HTMLEOF
+
+          # Copy each folder into _site/<folder>/
+          for folder in "${FOLDER_LIST[@]}"; do
+            folder=$(echo "$folder" | xargs)
+            if [[ -d "$folder" ]]; then
+              mkdir -p "_site/${folder}"
+              cp -r "${folder}/." "_site/${folder}/"
+            else
+              echo "Warning: folder '${folder}' not found — skipping"
+            fi
+          done
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

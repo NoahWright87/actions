@@ -53,7 +53,7 @@ jobs:
             folder=$(echo "$folder" | xargs)  # trim whitespace
             # Use folder name as display label, capitalised
             LABEL=$(echo "$folder" | awk '{print toupper(substr($0,1,1)) substr($0,2)}')
-            NAV_LINKS="${NAV_LINKS}        <a href=\"/${folder}\" class=\"Box-row d-flex flex-items-center gap-2 no-underline color-fg-default\">\n"
+            NAV_LINKS="${NAV_LINKS}        <a href=\"${folder}/\" class=\"Box-row d-flex flex-items-center gap-2 no-underline color-fg-default\">\n"
             NAV_LINKS="${NAV_LINKS}          <span class=\"color-fg-muted\">\xf0\x9f\x93\x84</span>\n"
             NAV_LINKS="${NAV_LINKS}          <span class=\"f4\">${LABEL}</span>\n"
             NAV_LINKS="${NAV_LINKS}        </a>\n"

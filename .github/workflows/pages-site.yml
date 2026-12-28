@@ -1,0 +1,311 @@
+# One site per repo on GitHub Pages: `main` at the root, every open pull request under
+# pr-preview/pr-<N>/, and one comment on each PR with its links. README.md has how to call it.
+#
+# Safety: the build runs without credentials on disk; the token only goes to steps that run no code
+# from the calling repo. PRs from forks are skipped (their token is read-only anyway).
+name: Pages site with PR previews
+
+on:
+  workflow_call:
+    inputs:
+      build:
+        description: Shell command that builds the site. Empty if the folder is ready as it is.
+        type: string
+        default: |
+          npm ci
+          npm run build
+      dist:
+        description: Folder with the built site
+        type: string
+        default: dist
+      links:
+        description: >-
+          Pages to list in the PR comment, one per line: "Label | path". The path is relative to the
+          preview, for example "Gallery | ?scene=gallery".
+        type: string
+        default: ""
+      title:
+        description: Name of the site on the page that lists previews (default is the repo's name)
+        type: string
+        default: ""
+      build_env:
+        description: Environment variables for the build, one NAME=value per line. Not for secrets.
+        type: string
+        default: ""
+      node_version_file:
+        description: File with the Node version. Without it (or without package.json), Node 22 or none.
+        type: string
+        default: .nvmrc
+      timeout_minutes:
+        description: For the whole job, waiting for Pages included
+        type: number
+        default: 20
+    outputs:
+      url:
+        description: Where this build is (empty when a PR was closed)
+        value: ${{ jobs.site.outputs.url }}
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  site:
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    # A new push replaces the run before it; closing a PR stops its build.
+    concurrency:
+      group: pages-site-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    outputs:
+      url: ${{ steps.where.outputs.url }}
+    env:
+      PR: ${{ github.event.pull_request.number }}
+      SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      CLOSED: ${{ github.event.action == 'closed' }}
+      REPO: ${{ github.repository }}
+      DIST: ${{ inputs.dist }}
+    steps:
+      - name: Check where this goes
+        id: where
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref_name }}
+          MAIN: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != pull_request ] && [ "$REF" != "$MAIN" ]; then
+            echo "::error::Only $MAIN and pull requests are published, not $REF."
+            exit 1
+          fi
+          owner="$(echo "${REPO%%/*}" | tr '[:upper:]' '[:lower:]')"
+          name="${REPO#*/}"
+          page="https://${owner}.github.io/${name}/"
+          # <owner>.github.io is served from the top.
+          if [ "$(echo "$name" | tr '[:upper:]' '[:lower:]')" = "${owner}.github.io" ]; then
+            page="https://${owner}.github.io/"
+          fi
+          [ -z "$PR" ] || page="${page}pr-preview/pr-${PR}/"
+          [ "$CLOSED" = true ] || echo "url=$page" >> "$GITHUB_OUTPUT"
+
+      - name: Check out
+        if: env.CLOSED != 'true'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ env.SHA }}
+          persist-credentials: false
+
+      - name: Look for Node
+        if: env.CLOSED != 'true'
+        id: node
+        env:
+          VERSION_FILE: ${{ inputs.node_version_file }}
+        run: |
+          [ ! -f package.json ] || echo "use=true" >> "$GITHUB_OUTPUT"
+          [ ! -f package-lock.json ] || echo "cache=npm" >> "$GITHUB_OUTPUT"
+          if [ -f "$VERSION_FILE" ]; then
+            echo "file=$VERSION_FILE" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=22" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Node
+        if: steps.node.outputs.use == 'true'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+          node-version-file: ${{ steps.node.outputs.file }}
+          cache: ${{ steps.node.outputs.cache }}
+
+      - name: Build
+        if: env.CLOSED != 'true'
+        env:
+          BUILD: ${{ inputs.build }}
+          BUILD_ENV: ${{ inputs.build_env }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r line; do
+            line="${line%$'\r'}"
+            [ -n "${line//[[:space:]]/}" ] || continue
+            [[ "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || { echo "::error::build_env: not NAME=value: $line"; exit 1; }
+            export "${line?}"
+          done <<< "$BUILD_ENV"
+          bash -euo pipefail -c "$BUILD"
+          [ -f "$DIST/index.html" ] || { echo "::error::There is no $DIST/index.html after the build."; exit 1; }
+          # Marker used below to tell that GitHub Pages serves this exact commit.
+          echo "$SHA" > "$DIST/preview-version.txt"
+
+      - name: Publish to gh-pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: ${{ inputs.title }}
+        run: |
+          set -euo pipefail
+          url="https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
+          site="$RUNNER_TEMP/site"
+          rm -rf "$site"
+          title="$(sed 's/&/\&amp;/g; s/</\&lt;/g' <<< "${TITLE:-${REPO#*/}}")"
+
+          if git ls-remote --exit-code --heads "$url" gh-pages >/dev/null; then
+            git clone --quiet --depth 1 --branch gh-pages "$url" "$site"
+          elif [ "$CLOSED" = true ]; then
+            echo "Nothing was ever published."
+            exit 0
+          else
+            git init --quiet -b gh-pages "$site"
+            git -C "$site" remote add origin "$url"
+          fi
+          git -C "$site" config user.name "github-actions[bot]"
+          git -C "$site" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          page() { # heading, then the body on stdin
+            echo '<!doctype html><html lang="en"><meta charset="utf-8">'
+            echo '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            echo "<title>$1</title>"
+            echo '<style>body{font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:2rem auto;padding:0 1rem;background:#111418;color:#e8eaed}a{color:#ffd54a}</style>'
+            echo "<h1>$1</h1>"
+            cat
+            echo '</html>'
+          }
+
+          apply_changes() {
+            if [ -z "$PR" ]; then
+              # At the root, everything but the previews, a custom domain and git's own folder is
+              # the old build.
+              find "$site" -mindepth 1 -maxdepth 1 \
+                ! -name .git ! -name pr-preview ! -name CNAME -exec rm -rf {} +
+              cp -R "$DIST/." "$site/"
+            else
+              dir="$site/pr-preview/pr-${PR}"
+              rm -rf "$dir"
+              if [ "$CLOSED" != true ]; then
+                mkdir -p "$dir"
+                cp -R "$DIST/." "$dir/"
+              fi
+              if [ ! -e "$site/index.html" ]; then
+                echo '<p>Not published yet. See the <a href="pr-preview/">previews</a>.</p>' |
+                  page "$title" > "$site/index.html"
+              fi
+            fi
+            touch "$site/.nojekyll"
+            mkdir -p "$site/pr-preview"
+            {
+              echo '<ul>'
+              found=0
+              while IFS= read -r n; do
+                [ -n "$n" ] || continue
+                found=1
+                echo "<li><a href=\"pr-${n}/\">PR #${n} preview</a> (<a href=\"https://github.com/${REPO}/pull/${n}\">pull request</a>)</li>"
+              done < <(find "$site/pr-preview" -mindepth 1 -maxdepth 1 -type d -name 'pr-*' |
+                sed 's/.*\/pr-//' | sort -n)
+              [ "$found" = 1 ] || echo '<li>No open previews.</li>'
+              echo "</ul><p><a href=\"../\">The site on main</a> · <a href=\"https://github.com/${REPO}\">${REPO}</a></p>"
+            } | page "${title}: PR previews" > "$site/pr-preview/index.html"
+            git -C "$site" add -A
+          }
+
+          if [ -z "$PR" ]; then message="Deploy ${SHA}"
+          elif [ "$CLOSED" = true ]; then message="Remove preview of PR #${PR}"
+          else message="Preview PR #${PR} at ${SHA}"; fi
+
+          for attempt in 1 2 3 4 5; do
+            apply_changes
+            if git -C "$site" diff --cached --quiet; then
+              echo "Nothing to publish."
+              exit 0
+            fi
+            git -C "$site" commit --quiet -m "$message"
+            if git -C "$site" push --quiet origin gh-pages; then
+              echo "Published."
+              exit 0
+            fi
+            echo "Another run pushed first; trying again ($attempt)…"
+            sleep $((attempt * 3))
+            git -C "$site" fetch --quiet --depth 1 origin gh-pages
+            git -C "$site" reset --quiet --hard FETCH_HEAD
+          done
+          echo "::error::Could not push to gh-pages"
+          exit 1
+
+      - name: Wait for GitHub Pages to serve it
+        id: live
+        if: env.CLOSED != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAGE: ${{ steps.where.outputs.url }}
+        run: |
+          # No point in waiting for a site that isn't switched on.
+          if [ "$(gh api "repos/${REPO}" --jq .has_pages || true)" = false ]; then
+            echo "state=off" >> "$GITHUB_OUTPUT"
+            echo "::warning::Published to gh-pages, but GitHub Pages is off: Settings → Pages → Deploy from a branch → gh-pages, / (root)."
+            exit 0
+          fi
+          for _ in $(seq 1 40); do
+            got="$(curl -fsSL --max-time 10 "${PAGE}preview-version.txt?t=$(date +%s)" 2>/dev/null | tr -d '[:space:]' || true)"
+            if [ "$got" = "$SHA" ]; then
+              echo "state=live" >> "$GITHUB_OUTPUT"
+              echo "### 🚀 Live: ${PAGE}" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "state=late" >> "$GITHUB_OUTPUT"
+          echo "::warning::Not served after 10 minutes. Is Pages set to deploy from the gh-pages branch?"
+
+      - name: Comment on the PR
+        if: env.PR != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAGE: ${{ steps.where.outputs.url }}
+          STATE: ${{ steps.live.outputs.state }}
+          LINKS: ${{ inputs.links }}
+        run: |
+          set -euo pipefail
+          marker='<!-- pr-preview -->'
+          short="${SHA:0:7}"
+          trim() { sed -E 's/^[[:space:]]+|[[:space:]]+$//g' <<< "$1"; }
+          {
+            echo "$marker"
+            if [ "$CLOSED" = true ]; then
+              echo "🧹 Preview removed (PR closed)."
+            else
+              case "$STATE" in
+                live) echo "🚀 **Preview:** ${PAGE}" ;;
+                off)
+                  echo "⏸️ The preview of ${short} is on the \`gh-pages\` branch, but GitHub Pages is off."
+                  echo
+                  echo "Switch it on in **Settings → Pages → Deploy from a branch → \`gh-pages\`, / (root)**. It will then be at ${PAGE}"
+                  ;;
+                *)
+                  echo "⏳ The preview of ${short} is published, but isn't being served yet: ${PAGE}"
+                  echo
+                  echo "If this lasts, check that **Settings → Pages** deploys from the \`gh-pages\` branch, / (root)."
+                  ;;
+              esac
+              echo
+              while IFS= read -r line; do
+                line="${line%$'\r'}"
+                [ -n "${line//[[:space:]]/}" ] || continue
+                if [[ "$line" != *"|"* ]]; then
+                  echo "::warning::links: not \"Label | path\": $line" >&2
+                  continue
+                fi
+                label="$(trim "${line%%|*}")"
+                path="$(trim "${line#*|}")"
+                path="${path#./}"
+                echo "- [${label}](${PAGE}${path#/})"
+              done <<< "$LINKS"
+              echo
+              echo "<sub>Built from ${short}</sub>"
+            fi
+          } > "$RUNNER_TEMP/comment.md"
+          id="$(gh api "repos/${REPO}/issues/${PR}/comments?per_page=100" --paginate \
+            --jq ".[] | select(.user.type == \"Bot\" and (.body | startswith(\"${marker}\"))) | .id" | head -n 1)"
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/${REPO}/issues/comments/${id}" -F body=@"$RUNNER_TEMP/comment.md" >/dev/null
+          else
+            gh api -X POST "repos/${REPO}/issues/${PR}/comments" -F body=@"$RUNNER_TEMP/comment.md" >/dev/null
+          fi

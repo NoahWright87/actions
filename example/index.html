@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>pages-site example</title>
+  <link rel="stylesheet" href="style.css">
+  <h1>pages-site example</h1>
+  <p>Published by the <a href="https://github.com/NoahWright87/actions#readme">pages-site workflow</a>. If this page is dark and the values below are filled in, it works.</p>
+  <dl>
+    <dt>From <code>build_env</code></dt>
+    <dd>@GREETING@</dd>
+    <dt>Options in the link</dt>
+    <dd id="options">none</dd>
+    <dt>Built from</dt>
+    <dd id="commit">unknown</dd>
+  </dl>
+  <p><a href="second.html">A second page</a></p>
+  <script>
+    if (location.search) document.getElementById('options').textContent = location.search.slice(1);
+    // The workflow writes this file.
+    fetch('preview-version.txt')
+      .then((r) => (r.ok ? r.text() : 'unknown'))
+      .then((t) => (document.getElementById('commit').textContent = t.trim()));
+  </script>
+</html>

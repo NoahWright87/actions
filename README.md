@@ -47,6 +47,8 @@ jobs:
         Help | help.html
 ```
 
+This repo uses it too: see [`example-site.yml`](.github/workflows/example-site.yml) and [the result](https://noahwright87.github.io/actions/).
+
 ### One-time setup
 
 The first run creates the `gh-pages` branch. Then, in the repo: **Settings → Pages → Build and deployment → Deploy from a branch**, branch `gh-pages`, folder `/ (root)`. Until then, runs still succeed and the PR comment says what to switch on.
@@ -73,7 +75,7 @@ Output: `url`, where this build is.
 - Pull requests from forks get no preview: their token can't write.
 - The build has no credentials on disk. The token is only used in steps that run no code from your repo.
 - A `CNAME` file on `gh-pages` (a custom domain) is kept. The links in comments use the `github.io` address, which GitHub redirects.
-- To test a change to this workflow, point a repo's `uses:` at your branch: `…/pages-site.yml@my-branch`.
+- **To test a change to this workflow, open a pull request here.** [`example-site.yml`](.github/workflows/example-site.yml) publishes the small site in [`example/`](example/) with the workflow from that same pull request. To try it on a real site, point that repo's `uses:` at your branch: `…/pages-site.yml@my-branch`.
 
 ---
 

@@ -1,0 +1,29 @@
+# pages-site in action, on the small site in example/. It uses the workflow from this very commit,
+# so a pull request that changes pages-site.yml tests that change on itself.
+name: Example site
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, reopened, synchronize, closed]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  site:
+    # From another repo: NoahWright87/actions/.github/workflows/pages-site.yml@main
+    uses: ./.github/workflows/pages-site.yml
+    with:
+      title: pages-site example
+      build: bash example/build.sh
+      dist: example/dist
+      build_env: |
+        GREETING=Hello from build_env
+      links: |
+        Home | ./
+        A second page | second.html
+        A link with options | ?color=teal&size=2
